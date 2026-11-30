@@ -1,0 +1,3 @@
+.env must have discord bot token
+token.json makes itself when you first run and log into google
+credentials.json has the google api

@@ -44,7 +44,6 @@ closedThreads = {}
 CLOSED_THREADS_FILE = "closed_threads.json"
 
 ALLOWED_ROLES = ("owner",)
-ADMIN_CHANNELS = ("general",)
 
 if(os.path.exists(THREADS_FILE)):
     with open(THREADS_FILE, "r") as f:
@@ -58,13 +57,13 @@ if(os.path.exists(CLOSED_THREADS_FILE)):
 else:
     closedThreads = {}
 
-def auth_google():
+def auth_google(): #autentica conta google e armazena key em credentials.json
     flow = InstalledAppFlow.from_client_secrets_file("credentials.json", SCOPES)
     creds = flow.run_local_server(port=0)
     with open("token.json", "w") as token:
         token.write(creds.to_json())
 
-def saveThreads():
+def saveThreads(): #
     with open(THREADS_FILE, "w") as f:
         json.dump(createdThreads, f)
     with open(CLOSED_THREADS_FILE, "w") as f:
@@ -118,9 +117,9 @@ def downloadDriveFile(driveService, driveFileId: str) -> bytes:
     buffer.seek(0)
     return buffer.read()
 
-def find_guild_member(guild: discord.Guild, rawUsername: str) -> discord.Member | None:
+def findGuildMember(guild: discord.Guild, rawUsername: str) -> discord.Member | None:
     if not rawUsername:
-        return None
+        return None 
     target = rawUsername.strip().lstrip("@").lower()
     for member in guild.members:
         candidates = [
@@ -141,20 +140,45 @@ def hasRoleIn(member: discord.Member, roleNames: tuple[str, ...] | list[str]) ->
     targets = {name.lower() for name in roleNames}
     return any(role.name.lower() in targets for role in member.roles)
 
+"""def isAllowedChannel(channel: discord.abc.GuildChannel, ownerRoles: list[discord.Role]) -> bool:
+    if not isinstance(channel, discord.TextChannel) or not ownerRoles:
+        return False
 
-def getMatchingChannels(guild: discord.Guild, channelNames: tuple[str, ...] | list[str]) -> list[discord.TextChannel]:
-    targets = {name.lower() for name in channelNames}
-    return [ch for ch in guild.text_channels if ch.name.lower() in targets]
+    guild = channel.guild
+    ownerRoleIds = {r.id for r in ownerRoles}
+    overwrites = channel.overwrites
+
+    defaultOverwrite = overwrites.get(guild.default_role)
+    if not defaultOverwrite or defaultOverwrite.read_messages is not False:
+        return False
+
+    for role in ownerRoles:
+        roleInOverwrite = overwrites.get(role)
+        if not roleInOverwrite or roleInOverwrite.read_messages is not True:
+            return False
+
+    for target, overwrites in overwrites.items():
+        if target == guild.default_role:
+            continue
+        if isinstance(target, discord.Role) and target.id in ownerRoleIds:
+            continue
+        if target == guild.me and overwrites.read_messages is True:
+            continue
+        if overwrites.read_messages is True:
+            return False
+
+    return True
+"""
 
 @bot.command()
 async def stop(context):
     global shouldRestart
     allowedRoles = getMatchingRoles(context.guild, ALLOWED_ROLES)
     if not allowedRoles:
-        await context.respond("this role doesn't exist")
+        await context.respond("this role doesn't exist", ephemeral=True)
         return
-    if not hasRoleIn(context.author, ALLOWED_ROLES):
-        await context.respond("you don't have permission to do that")
+    if not hasRoleIn(context.author, ALLOWED_ROLES): # or not isAllowedChannel(context.channel, allowedRoles):
+        await context.respond("you don't have permission to do that", ephemeral=True)
         return
 
     shouldRestart = False
@@ -169,14 +193,15 @@ async def restart(context):
     global shouldRestart
     allowedRoles = getMatchingRoles(context.guild, ALLOWED_ROLES)
     if not allowedRoles:
-        await context.respond("this role doesn't exist")
+        await context.respond("this role doesn't exist", ephemeral=True)
         return
-    if not hasRoleIn(context.author, ALLOWED_ROLES):
-        await context.respond("you don't have permission to do that")
+    if not hasRoleIn(context.author, ALLOWED_ROLES): # or not isAllowedChannel(context.channel, allowedRoles):
+        await context.respond("you don't have permission to do that", ephemeral=True)
         return
 
     shouldRestart = True
-    await context.respond("Restarting bot...")
+    print("restarting bot")
+    await context.respond("restarting bot", ephemeral=True)
 
     for task in asyncio.all_tasks(asyncio.get_running_loop()):
         if task is not asyncio.current_task():
@@ -184,19 +209,19 @@ async def restart(context):
 
 @bot.command()
 async def close_ticket(context, name: str):
-    await context.defer()
+    await context.defer(ephemeral=True)
     
     allowedRoles=getMatchingRoles(context.guild, ALLOWED_ROLES)
     if not allowedRoles:
-        await context.respond("this role doesn't exist")
+        await context.followup.send("this role doesn't exist")
         return
-    if not hasRoleIn(context.author, ALLOWED_ROLES):
-        await context.respond("you don't have permission to do that")
+    if not hasRoleIn(context.author, ALLOWED_ROLES): # or not isAllowedChannel(context.channel, allowedRoles):
+        await context.followup.send("you don't have permission to do that")
         return
 
     channel = discord.utils.get(context.guild.text_channels, name=name)
     if not channel:
-        await context.followup.send(f"no channel found with the name {name}.")
+        await context.followup.send(f"no channel found with the name {name}")
         return
 
     try:
@@ -211,7 +236,7 @@ async def close_ticket(context, name: str):
                 break
 
         if not isSameChannel:
-            await context.followup.send(f"channel {name} has been deleted.")
+            await context.followup.send(f"channel {name} has been deleted")
 
     except Exception as error: #ver q erros ver dps
         if context.guild.get_channel(context.channel.id):
@@ -220,14 +245,14 @@ async def close_ticket(context, name: str):
 @bot.command()
 async def upload(context):
     try:
-        await context.defer()
+        await context.defer(ethereal=True)
 
         allowedRoles=getMatchingRoles(context.guild, ALLOWED_ROLES)
         if not allowedRoles:
-            await context.respond("this role doesn't exist")
+            await context.followup.send("this role doesn't exist")
             return
-        if not hasRoleIn(context.author, ALLOWED_ROLES):
-            await context.respond("you don't have permission to do that")
+        if not hasRoleIn(context.author, ALLOWED_ROLES): # or not isAllowedChannel(context.channel, allowedRoles):
+            await context.followup.send("you don't have permission to do that")
             return
 
         sheetsService = getSheets()
@@ -242,7 +267,7 @@ async def upload(context):
         rows = result.get("values", [])
 
         if not rows:
-            await context.followup.send("no responses found in the spreadsheet.")
+            await context.followup.send("no responses found in the spreadsheet")
             return
 
         checkNewChannel = False
@@ -252,7 +277,7 @@ async def upload(context):
             field1 = row[NAME_INDEX].strip() if len(row) > NAME_INDEX else f"submission-{idx + 2}"
             fileLink = row[FILE_INDEX].strip() if len(row) > FILE_INDEX else ""
             targetUsername = row[USERNAME_INDEX].strip() if len(row) > USERNAME_INDEX else ""
-            targetMember = find_guild_member(context.guild, targetUsername)
+            targetMember = findGuildMember(context.guild, targetUsername)
 
             submissionId = f"{field1}"
             if submissionId in createdThreads or submissionId in closedThreads:
@@ -286,11 +311,11 @@ async def upload(context):
             rolesMention = ", ".join(r.mention for r in allowedRoles)
             if targetMember:
                 await ticket.send(
-                    f"private channel created for **{field1}** ({targetMember.mention} & {rolesMention})."
-                )
+                    f"private channel created for **{field1}** ({targetMember.mention} & {rolesMention})",
+                    )
             else:
                 await ticket.send(
-                    f"private channel created for **{field1}** ({rolesMention}). *(Could not find Discord user `{targetUsername}` in this server.)*"
+                    f"private channel created for **{field1}** ({rolesMention}), *(could not find Discord user `{targetUsername}` in this server)*", 
                 )
 
             driveFileId = extractDriveFileId(fileLink)
@@ -319,12 +344,6 @@ async def upload(context):
                         url=webLink,
                     )
                     await ticket.send(embed=embed)
-
-            adminChannel = discord.utils.get(context.guild.text_channels, name=ADMIN_CHANNELS)
-            if adminChannel:
-                await adminChannel.send(
-                    f"private channel created for **{field1}**: {ticket.mention}"
-                )
 
         if not checkNewChannel:
             await context.followup.send("all submissions already have channels. yeah")
