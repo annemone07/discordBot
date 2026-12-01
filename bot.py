@@ -7,6 +7,7 @@ import asyncio
 import subprocess
 import random
 import discord
+from discord.ext import tasks
 from dotenv import load_dotenv
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -19,12 +20,14 @@ shouldRestart = False
 
 MB_SIZE = 1024 * 1024
 
+TIMESTAMP_INDEX = 0
 NAME_INDEX = 1
 USERNAME_INDEX = 2
 FILE_INDEX = 3
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
+GUILD_ID = int(os.getenv("GUILD_ID", "0"))
 
 SPREADSHEET_ID = os.getenv("SPREADSHEET_ID", "12C6eL9FZYLjjYAY8Tz39fBQbBlUfnfsi_z9rxAU6V_Y")
 SHEET_RANGE = os.getenv("SHEET_RANGE", "Respostas ao formulário 1!A2:Z")
@@ -148,35 +151,113 @@ def hasRoleIn(member: discord.Member, roleNames: tuple[str, ...] | list[str]) ->
     targets = {name.lower() for name in roleNames}
     return any(role.name.lower() in targets for role in member.roles)
 
-"""def isAllowedChannel(channel: discord.abc.GuildChannel, ownerRoles: list[discord.Role]) -> bool:
-    if not isinstance(channel, discord.TextChannel) or not ownerRoles:
-        return False
+def fetchRows():
+    sheetsService = getSheets()
+    result = (
+        sheetsService.spreadsheets().values().get(
+            spreadsheetId=SPREADSHEET_ID, 
+            range=SHEET_RANGE
+        ).execute()
+    )
+    return result.get("values", [])
 
-    guild = channel.guild
-    ownerRoleIds = {r.id for r in ownerRoles}
-    overwrites = channel.overwrites
+def fetchFileInfo(driveFileId: str):
+    driveService = getDrive()
+    meta = (
+        driveService.files()
+        .get(fileId=driveFileId, fields="id, name, size, webViewLink")
+        .execute()
+    )
+    fileSize = int(meta.get("size", 0))
+    fileData = downloadDriveFile(driveService, driveFileId) if fileSize <= 20 * MB_SIZE else None
+    return meta, fileSize, fileData
 
-    defaultOverwrite = overwrites.get(guild.default_role)
-    if not defaultOverwrite or defaultOverwrite.read_messages is not False:
-        return False
+submissionCheckLock = asyncio.Lock()
 
-    for role in ownerRoles:
-        roleInOverwrite = overwrites.get(role)
-        if not roleInOverwrite or roleInOverwrite.read_messages is not True:
+async def checkSubmissions(guild: discord.Guild)->bool:
+    async with submissionCheckLock:
+        allowedRoles = getMatchingRoles(guild, ALLOWED_ROLES)
+        if not allowedRoles:
+            print("role in ALLOWED_ROLES doesn't exist in this guild")
             return False
 
-    for target, overwrites in overwrites.items():
-        if target == guild.default_role:
-            continue
-        if isinstance(target, discord.Role) and target.id in ownerRoleIds:
-            continue
-        if target == guild.me and overwrites.read_messages is True:
-            continue
-        if overwrites.read_messages is True:
+        rows = await asyncio.to_thread(fetchRows)
+        if not rows:
             return False
+        
+        checkNewChannel = False
+        existingNames = {channel.name for channel in guild.text_channels}
 
-    return True
-"""
+        for idx, row in enumerate(rows):
+            field1 = row[NAME_INDEX].strip() if len(row) > NAME_INDEX else f"submission-{idx + 2}"
+            timestamp = row[TIMESTAMP_INDEX].strip() if len(row) > TIMESTAMP_INDEX else ""
+            fileLink = row[FILE_INDEX].strip() if len(row) > FILE_INDEX else ""
+            targetUsername = row[USERNAME_INDEX].strip() if len(row) > USERNAME_INDEX else ""
+            targetMember = findGuildMember(guild, targetUsername)
+
+            submissionId = f"{timestamp}_{field1}"
+            if submissionId in createdThreads or submissionId in closedThreads:
+                continue
+
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(read_messages=False),
+                guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            }
+            for r in allowedRoles:
+                overwrites[r] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+            if targetMember:
+                overwrites[targetMember] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+
+            baseName = cleanChannelName(field1)
+            uniqueName = baseName
+            counter = 1
+            while uniqueName in existingNames:
+                uniqueName = f"{baseName[:85]}-{counter}"
+                counter += 1
+
+            ticket = await guild.create_text_channel(
+                name=uniqueName,
+                overwrites=overwrites,
+            )
+            existingNames.add(ticket.name)
+            createdThreads[submissionId] = ticket.id
+            saveThreads()
+            checkNewChannel = True
+
+            rolesMention = ", ".join(r.mention for r in allowedRoles)
+            if targetMember:
+                await ticket.send(
+                    f"private channel created for **{field1}** ({targetMember.mention} & {rolesMention})"
+                )
+            else:
+                await ticket.send(
+                    f"private channel created for **{field1}** ({rolesMention}), *(could not find Discord user `{targetUsername}` in this server)*"
+                )
+
+            driveFileId = extractDriveFileId(fileLink)
+            if not driveFileId:
+                await ticket.send(
+                    f"no valid Google Drive file link found in field 4 (`{fileLink or 'empty'}`)."
+                )
+            else:
+                meta, fileSize, fileData = await asyncio.to_thread(fetchFileInfo, driveFileId)
+                driveName = meta.get("name", "attachment")
+                webLink = meta.get("webViewLink") or fileLink
+
+                if fileData is not None:
+                    await ticket.send(
+                        content=f"attachment ('{driveName}', {fileSize / MB_SIZE:.2f} MB):",
+                        file=discord.File(BytesIO(fileData), filename=driveName),
+                    )
+                else:
+                    embed = discord.Embed(
+                        title=driveName,
+                        description=f"file is larger than 20 MB ({fileSize / MB_SIZE:.2f} MB). view it in Google Drive.",
+                        url=webLink,
+                    )
+                    await ticket.send(embed=embed)
+
+        return checkNewChannel
 
 @bot.command()
 async def stop(context):
@@ -263,96 +344,7 @@ async def upload(context):
             await context.followup.send("you don't have permission to do that")
             return
 
-        sheetsService = getSheets()
-        driveService = getDrive()
-
-        result = (
-            sheetsService.spreadsheets().values().get(
-                spreadsheetId=SPREADSHEET_ID, 
-                range=SHEET_RANGE
-            ).execute()
-        )
-        rows = result.get("values", [])
-
-        if not rows:
-            await context.followup.send("no responses found in the spreadsheet")
-            return
-
-        checkNewChannel = False
-        existingNames = {channel.name for channel in context.guild.text_channels}
-
-        for idx, row in enumerate(rows):
-            field1 = row[NAME_INDEX].strip() if len(row) > NAME_INDEX else f"submission-{idx + 2}"
-            fileLink = row[FILE_INDEX].strip() if len(row) > FILE_INDEX else ""
-            targetUsername = row[USERNAME_INDEX].strip() if len(row) > USERNAME_INDEX else ""
-            targetMember = findGuildMember(context.guild, targetUsername)
-
-            submissionId = f"{field1}"
-            if submissionId in createdThreads or submissionId in closedThreads:
-                continue
-
-            overwrites = {
-                context.guild.default_role: discord.PermissionOverwrite(read_messages=False),
-                context.guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            }
-            for r in allowedRoles:
-                overwrites[r] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
-            if targetMember:
-                overwrites[targetMember] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
-
-            baseName = cleanChannelName(field1)
-            uniqueName = baseName
-            counter = 1
-            while uniqueName in existingNames:
-                uniqueName = f"{baseName[:85]}-{counter}"
-                counter += 1
-
-            ticket = await context.guild.create_text_channel(
-                name=uniqueName,
-                overwrites=overwrites,
-            )
-            existingNames.add(ticket.name)
-            createdThreads[submissionId] = ticket.id
-            saveThreads()
-            checkNewChannel = True
-
-            rolesMention = ", ".join(r.mention for r in allowedRoles)
-            if targetMember:
-                await ticket.send(
-                    f"private channel created for **{field1}** ({targetMember.mention} & {rolesMention})",
-                    )
-            else:
-                await ticket.send(
-                    f"private channel created for **{field1}** ({rolesMention}), *(could not find Discord user `{targetUsername}` in this server)*", 
-                )
-
-            driveFileId = extractDriveFileId(fileLink)
-            if not driveFileId:
-                await ticket.send(
-                    f"no valid Google Drive file link found in field 4 (`{fileLink or 'empty'}`)."
-                )
-            else:
-                meta = (
-                    driveService.files().get(fileId=driveFileId, fields="id, name, size, webViewLink").execute()
-                )
-                driveName = meta.get("name", "attachment")
-                fileSize = int(meta.get("size", 0))
-                webLink = meta.get("webViewLink") or fileLink
-
-                if fileSize <= 20*MB_SIZE:
-                    fileData = downloadDriveFile(driveService, driveFileId)
-                    await ticket.send(
-                        content=f"attachment ('{driveName}', {fileSize / MB_SIZE:.2f} MB):",
-                        file=discord.File(BytesIO(fileData), filename=driveName),
-                    )
-                else:
-                    embed = discord.Embed(
-                        title=driveName,
-                        description=f"file is larger than 20 MB ({fileSize / MB_SIZE:.2f} MB). view it in Google Drive.",
-                        url=webLink,
-                    )
-                    await ticket.send(embed=embed)
-
+        checkNewChannel = await checkSubmissions(context.guild)
         if not checkNewChannel:
             await context.followup.send("all submissions already have channels. yeah")
         else:
@@ -362,12 +354,35 @@ async def upload(context):
         await context.followup.send(f"a google api error occurred: {error}")
     except Exception as e:
         await context.followup.send(f"an unexpected error occurred: {e}")
-    
+
+@tasks.loop(minutes=1)
+async def checkIfNewSubmissions():
+    guild = bot.get_guild(GUILD_ID)
+    if not guild:
+        print(f"Guild with ID {GUILD_ID} not found")
+        return
+
+    try:
+        checkNewChannel = await checkSubmissions(guild)
+        if checkNewChannel:
+            print("new channels created")
+    except HttpError as error:
+        print(f"a google api error occurred: {error}")
+    except Exception as e:
+        print(f"an unexpected error occurred: {e}")
+
+@checkIfNewSubmissions.before_loop
+async def before_checkIfNewSubmissions():
+    await bot.wait_until_ready()
+
 @bot.event
 async def on_ready():
     if(random.randint(1, 1000) == 1000):
         print(f"i'm different")
     print(f"{bot.user} is ready and online")
+
+    if not checkIfNewSubmissions.is_running():
+        checkIfNewSubmissions.start()
 
 if __name__ == "__main__":
     try:
