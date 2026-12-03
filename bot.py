@@ -39,7 +39,10 @@ SCOPES = [
     ]
 FOLDER_ID = "1uzsXXVS-GqwIO9jlwIqcr7B2ybe0TnPJ"
 
-bot = discord.Bot()
+intents = discord.Intents.default()
+intents.members = True
+
+bot = discord.Bot(intents=intents)
 
 createdThreads = {}
 THREADS_FILE = "created_threads.json"
@@ -129,16 +132,17 @@ def downloadDriveFile(driveService, driveFileId: str) -> bytes:
     buffer.seek(0)
     return buffer.read()
 
-def findGuildMember(guild: discord.Guild, rawUsername: str) -> discord.Member | None:
+async def findGuildMember(guild: discord.Guild, rawUsername: str) -> discord.Member | None:
     if not rawUsername:
         return None 
     target = rawUsername.strip().lstrip("@").lower()
     for member in guild.members:
-        candidates = [
-            member.name,
-            member.global_name,
-            member.display_name,
-        ]
+        candidates = [member.name, member.global_name, member.display_name]
+        if any(c and c.lower() == target for c in candidates):
+            return member
+    matches = await guild.query_members(query=target, limit=5)
+    for member in matches:
+        candidates = [member.name, member.global_name, member.display_name]
         if any(c and c.lower() == target for c in candidates):
             return member
     return None
@@ -200,7 +204,7 @@ async def checkSubmissions(guild: discord.Guild)->bool:
             rawField4 = row[FIELD4_INDEX].strip() if len(row) > FIELD4_INDEX else ""
             field4Short = " ".join(rawField4.split()[:5])
             
-            targetMember = findGuildMember(guild, targetUsername)
+            await targetMember = findGuildMember(guild, targetUsername)
 
             submissionId = f"{timestamp}_{field1}"
             if submissionId in createdThreads or submissionId in closedThreads:
