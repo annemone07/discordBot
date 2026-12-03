@@ -24,6 +24,7 @@ TIMESTAMP_INDEX = 0
 NAME_INDEX = 1
 USERNAME_INDEX = 2
 FILE_INDEX = 3
+FIELD4_INDEX = 4
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
@@ -188,11 +189,17 @@ async def checkSubmissions(guild: discord.Guild)->bool:
         checkNewChannel = False
         existingNames = {channel.name for channel in guild.text_channels}
 
+        targetCategory = discord.utils.get(guild.categories, name="categoriaTeste")
+
         for idx, row in enumerate(rows):
             field1 = row[NAME_INDEX].strip() if len(row) > NAME_INDEX else f"submission-{idx + 2}"
             timestamp = row[TIMESTAMP_INDEX].strip() if len(row) > TIMESTAMP_INDEX else ""
             fileLink = row[FILE_INDEX].strip() if len(row) > FILE_INDEX else ""
             targetUsername = row[USERNAME_INDEX].strip() if len(row) > USERNAME_INDEX else ""
+            
+            rawField4 = row[FIELD4_INDEX].strip() if len(row) > FIELD4_INDEX else ""
+            field4Short = " ".join(rawField4.split()[:5])
+            
             targetMember = findGuildMember(guild, targetUsername)
 
             submissionId = f"{timestamp}_{field1}"
@@ -208,7 +215,8 @@ async def checkSubmissions(guild: discord.Guild)->bool:
             if targetMember:
                 overwrites[targetMember] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
 
-            baseName = cleanChannelName(field1)
+            rawChannelName = f"{field1}-{field4Short}" if field4Short else field1+"-projeto"
+            baseName = cleanChannelName(rawChannelName)
             uniqueName = baseName
             counter = 1
             while uniqueName in existingNames:
@@ -217,6 +225,7 @@ async def checkSubmissions(guild: discord.Guild)->bool:
 
             ticket = await guild.create_text_channel(
                 name=uniqueName,
+                category=targetCategory,
                 overwrites=overwrites,
             )
             existingNames.add(ticket.name)
