@@ -204,7 +204,7 @@ async def checkSubmissions(guild: discord.Guild)->bool:
             rawField4 = row[FIELD4_INDEX].strip() if len(row) > FIELD4_INDEX else ""
             field4Short = " ".join(rawField4.split()[:5])
             
-            await targetMember = findGuildMember(guild, targetUsername)
+            targetMember = await findGuildMember(guild, targetUsername)
 
             submissionId = f"{timestamp}_{field1}"
             if submissionId in createdThreads or submissionId in closedThreads:
